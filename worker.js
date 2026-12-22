@@ -29,6 +29,7 @@ const GENRES = [
 
 const cleanPhone = (p) => String(p || "").replace(/\D/g, "");
 const userKey = (p) => "user:" + cleanPhone(p);
+const pendingKey = (p) => "pending:" + cleanPhone(p);
 
 function defaultRecord(phone, pin) {
   return {
@@ -60,34 +61,65 @@ export default {
       const pin = url.searchParams.get("pin") || "";
       const saved = db ? await db.get(userKey(phone), "json") : null;
       const record = saved ? Object.assign(defaultRecord(phone, pin), saved) : defaultRecord(phone, pin);
-      return new Response(JSON.stringify({ ok: true, status: record.status, record: record }), { headers: JSON_HEADERS });
+      return new Response(JSON.stringify({ ok: true, status: record.status, record }), { headers: JSON_HEADERS });
     }
 
     if (url.pathname === "/api/receipt" && request.method === "POST") {
-      const body = await request.json().catch(function () { return {}; });
+      const body = await request.json().catch(() => ({}));
       const phone = cleanPhone(body.phone || "");
       const pin = String(body.pin || "");
       const movieId = Number(body.movieId || 0);
       const plan = String(body.plan || "single");
-      const movie = MOVIES.find(function (m) { return m.id === movieId; });
+      const movie = MOVIES.find((m) => m.id === movieId);
       const key = userKey(phone);
       const prev = (db ? await db.get(key, "json") : null) || defaultRecord(phone, pin);
+      const updatedAt = new Date().toISOString();
+      const pendingMovieTitle = movie ? movie.title : (body.movieTitle || "");
+      const note = String(body.note || "");
+
       const next = Object.assign({}, prev, {
-        phone: phone,
+        phone,
         pin: pin || prev.pin,
         status: prev.vipActive ? "active" : "pending",
         pendingPlan: plan,
         pendingMovieId: movieId || prev.pendingMovieId || 0,
-        pendingMovieTitle: movie ? movie.title : (body.movieTitle || ""),
-        note: String(body.note || ""),
-        updatedAt: new Date().toISOString()
+        pendingMovieTitle,
+        note,
+        updatedAt
       });
-      if (db && phone) await db.put(key, JSON.stringify(next));
+
+      if (db && phone) {
+        await db.put(key, JSON.stringify(next));
+        await db.put(pendingKey(phone), JSON.stringify({
+          phone,
+          pin: next.pin,
+          plan,
+          movieId,
+          movieTitle: pendingMovieTitle,
+          note,
+          updatedAt
+        }));
+      }
       return new Response(JSON.stringify({ ok: true, status: next.status, record: next }), { headers: JSON_HEADERS });
     }
 
+    if (url.pathname === "/api/pending") {
+      const adminKey = request.headers.get("x-admin-key") || url.searchParams.get("adminKey") || "";
+      if (!env.ADMIN_KEY || adminKey !== env.ADMIN_KEY) {
+        return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), { status: 401, headers: JSON_HEADERS });
+      }
+      const list = db ? await db.list({ prefix: "pending:" }) : { keys: [] };
+      const items = [];
+      for (const k of list.keys) {
+        const val = await db.get(k.name, "json");
+        if (val) items.push(val);
+      }
+      items.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      return new Response(JSON.stringify({ ok: true, items }), { headers: JSON_HEADERS });
+    }
+
     if (url.pathname === "/api/approve" && request.method === "POST") {
-      const body = await request.json().catch(function () { return {}; });
+      const body = await request.json().catch(() => ({}));
       const adminKey = request.headers.get("x-admin-key") || body.adminKey || "";
       if (!env.ADMIN_KEY || adminKey !== env.ADMIN_KEY) {
         return new Response(JSON.stringify({ ok: false, error: "unauthorized" }), { status: 401, headers: JSON_HEADERS });
@@ -98,20 +130,23 @@ export default {
       const key = userKey(phone);
       const prev = (db ? await db.get(key, "json") : null) || defaultRecord(phone, body.pin || "");
       const unlockedIds = Array.from(new Set([].concat(prev.unlockedIds || [], movieId ? [movieId] : [])));
-      const movie = MOVIES.find(function (m) { return m.id === movieId; });
+      const movie = MOVIES.find((m) => m.id === movieId);
       const next = Object.assign({}, prev, {
-        phone: phone,
+        phone,
         pin: body.pin ? String(body.pin) : prev.pin,
         status: "active",
         vipActive: Boolean(prev.vipActive || isVip),
-        unlockedIds: unlockedIds,
+        unlockedIds,
         payments: [{
           title: isVip ? "VIP багц • 1 жил (9,900₮)" : (movie ? movie.title + " (4,400₮)" : ("Кино #" + (movieId || ""))),
           date: new Date().toISOString().slice(0, 10)
         }].concat(prev.payments || []),
         updatedAt: new Date().toISOString()
       });
-      if (db && phone) await db.put(key, JSON.stringify(next));
+      if (db && phone) {
+        await db.put(key, JSON.stringify(next));
+        await db.delete(pendingKey(phone));
+      }
       return new Response(JSON.stringify({ ok: true, status: "active", record: next }), { headers: JSON_HEADERS });
     }
 
@@ -147,6 +182,7 @@ function renderHtml(route) {
     + ".hero-actions{display:flex;justify-content:center;gap:10px;margin-top:14px;flex-wrap:wrap}"
     + ".btn-gold{background:#f59e0b;color:#111;border:0;padding:10px 18px;border-radius:10px;font-weight:800;font-size:14px;cursor:pointer}"
     + ".btn-dark{background:#23201b;color:#f4f4f5;border:1px solid #3a342a;padding:10px 16px;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer}"
+    + ".btn-sm{background:#28231b;color:#fbbf24;border:1px solid #57431b;padding:7px 12px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer}"
     + ".banner{margin-top:14px;background:linear-gradient(90deg,#2c1e07,#18130a);border:1px solid #785312;border-radius:16px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px}"
     + ".pill{display:inline-block;background:#f59e0b;color:#111;font-size:11px;font-weight:800;padding:3px 8px;border-radius:6px;margin-bottom:6px}"
     + ".sec-head{display:flex;justify-content:space-between;align-items:center;margin:22px 0 10px}"
@@ -179,6 +215,7 @@ function renderHtml(route) {
     + ".nav button{background:none;border:0;color:#a1a1aa;font-size:12px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px}"
     + ".nav button.active{color:#f59e0b}"
     + ".box{background:#151310;border:1px solid #2b251c;border-radius:14px;padding:14px;margin-top:12px}"
+    + ".req-item{border-top:1px solid #26221b;padding:10px 0;display:flex;justify-content:space-between;align-items:center;gap:8px}"
     + "</style></head><body>"
     + "<div class=\"top\"><div class=\"brand\" onclick=\"go('/')\"><span class=\"mark\">▶</span><span>КиноСан</span></div><input id=\"q\" class=\"search\" placeholder=\"Кино хайх\" oninput=\"render()\"></div>"
     + "<div class=\"wrap\" id=\"app\"></div>"
@@ -195,6 +232,8 @@ function renderHtml(route) {
     + "var selectedGenre='';"
     + "var phone=localStorage.getItem('ks_phone')||'94005824';"
     + "var pin=localStorage.getItem('ks_pin')||'0304';"
+    + "var adminKey=sessionStorage.getItem('ks_admin_key')||'';"
+    + "var pendingItems=[];"
     + "var savedIds=JSON.parse(localStorage.getItem('ks_saved')||'[]');"
     + "var rec={status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};"
     + "var modalMovie=null;var playing=false;var selectedPlan='single';var payMsg='';"
@@ -206,11 +245,12 @@ function renderHtml(route) {
     + "function playerHtml(url){if(!url)return '<div class=\"box\" style=\"color:#fbbf24;font-size:13px\">Эрх нээгдсэн. Видео холбоос удахгүй нэмэгдэнэ.</div>';var sm=url.match(/streamable\\.com\\/(?:e\\/)?([a-zA-Z0-9]+)/);if(sm)return '<iframe src=\"https://streamable.com/e/'+sm[1]+'\" allowfullscreen style=\"width:100%;aspect-ratio:16/9;border:0;margin-top:12px;border-radius:12px;background:#000\"></iframe>';return '<video controls autoplay style=\"width:100%;margin-top:12px;border-radius:12px;background:#000\" src=\"'+url+'\"></video>';}"
     + "async function loadState(){try{var s=await fetch('/api/status?phone='+encodeURIComponent(phone)+'&pin='+encodeURIComponent(pin)).then(function(r){return r.json();});rec=s.record||rec;}catch(e){}render();}"
     + "function cardHtml(m){var ok=canWatch(m);return '<div class=\"m-card\" onclick=\"openModal('+m.id+',false)\"><div class=\"m-poster\"><span class=\"m-badge\">'+(ok?'Нээлттэй':m.price)+'</span><span class=\"m-dur\">'+m.duration+'</span></div><div class=\"m-title\">'+m.title+'</div><div class=\"m-meta\">'+m.genre+' • '+m.year+'</div></div>';}"
+    + "function renderPendingHtml(){if(!pendingItems.length)return '<div style=\"color:#a1a1aa;font-size:13px;margin-top:8px\">Хүлээгдэж буй хүсэлт алга.</div>';return pendingItems.map(function(it,idx){return '<div class=\"req-item\"><div><div style=\"font-weight:700;font-size:13px\">'+(it.phone||'')+' • '+(it.plan==='vip'?'VIP (9,900₮)':'Кино #'+(it.movieId||'')+' '+(it.movieTitle||''))+'</div><div style=\"font-size:12px;color:#a1a1aa\">'+(it.note||'Тэмдэглэлгүй')+'</div></div><button class=\"btn-sm\" onclick=\"fillPending('+idx+')\">Бөглөх</button></div>';}).join('');}"
     + "function render(){"
     + "document.getElementById('n_home').className=route==='/'?'active':'';"
     + "document.getElementById('n_me').className=route==='/me'?'active':'';"
     + "var app=document.getElementById('app');"
-    + "if(route==='/admin'){app.innerHTML='<div class=\"box\"><div style=\"font-weight:800;font-size:17px\">Админ баталгаажуулалт</div><input id=\"a_phone\" class=\"input\" value=\"'+phone+'\" placeholder=\"Утас\"><input id=\"a_pin\" class=\"input\" value=\"'+pin+'\" placeholder=\"PIN\"><select id=\"a_plan\" class=\"select\"><option value=\"single\">Нэг кино (4,400₮)</option><option value=\"vip\">VIP багц • 1 жил (9,900₮)</option></select><input id=\"a_movie\" class=\"input\" value=\"21\" placeholder=\"Киноны ID\"><input id=\"a_key\" class=\"input\" type=\"password\" placeholder=\"ADMIN_KEY\"><div class=\"modal-actions\"><button class=\"btn-gold\" onclick=\"approveAdmin()\">Батлах</button><button class=\"btn-dark\" onclick=\"go(\\'/me\\')\">Миний руу</button></div><pre id=\"a_out\" class=\"box\" style=\"white-space:pre-wrap;color:#a1a1aa;font-size:12px\">Бэлэн.</pre></div>';renderModal();return;}"
+    + "if(route==='/admin'){app.innerHTML='<div class=\"box\"><div style=\"font-weight:800;font-size:17px\">Админ самбар</div><input id=\"a_key\" class=\"input\" type=\"password\" value=\"'+adminKey+'\" placeholder=\"ADMIN_KEY\"><div class=\"modal-actions\"><button class=\"btn-dark\" onclick=\"loadPending()\">Хүсэлт татах</button><button class=\"btn-dark\" onclick=\"go(\\'/me\\')\">Миний руу</button></div><div id=\"a_pending\" style=\"margin-top:10px\">'+renderPendingHtml()+'</div><input id=\"a_phone\" class=\"input\" value=\"'+phone+'\" placeholder=\"Утас\"><input id=\"a_pin\" class=\"input\" value=\"'+pin+'\" placeholder=\"PIN\"><select id=\"a_plan\" class=\"select\"><option value=\"single\">Нэг кино (4,400₮)</option><option value=\"vip\">VIP багц • 1 жил (9,900₮)</option></select><input id=\"a_movie\" class=\"input\" value=\"21\" placeholder=\"Киноны ID\"><div class=\"modal-actions\"><button class=\"btn-gold\" onclick=\"approveAdmin()\">Батлах</button><button class=\"btn-dark\" onclick=\"go(\\'/\\')\">Нүүр руу</button></div><pre id=\"a_out\" class=\"box\" style=\"white-space:pre-wrap;color:#a1a1aa;font-size:12px\">Бэлэн.</pre></div>';renderModal();return;}"
     + "if(route==='/me'){var paid=Boolean(rec.vipActive||rec.status==='active'||rec.status==='paid');var savedMovies=movies.filter(function(m){return savedIds.indexOf(m.id)!==-1;});var pays=(rec.payments||[]).map(function(p){return '<div style=\"padding:6px 0;border-bottom:1px solid #26221b\">'+p.date+' • '+p.title+'</div>';}).join('');app.innerHTML='<div class=\"box\"><div style=\"font-weight:800;font-size:19px\">'+maskPhone(phone)+'</div><div style=\"font-size:12px;color:#a1a1aa\">ID '+(rec.memberId||'SK9IM7HGM4')+' • Төлөв: '+(rec.status||'unpaid')+'</div></div><div class=\"banner\"><div><span class=\"pill\">'+(paid?'Идэвхтэй':'Төлбөртэй')+'</span><div style=\"font-weight:800;font-size:16px\">'+(paid?(rec.vipActive?'VIP багц идэвхтэй':'Төлбөр баталгаажсан'):'5000 кино, 1 жил • 9,900₮')+'</div><div style=\"font-size:12px;color:#d4d4d8;margin-top:2px\">Нэг кино: 4,400₮</div></div><button class=\"btn-gold\" onclick=\"openModal('+(movies[3]?movies[3].id:1)+',false)\">'+(paid?'Кино үзэх':'Төлбөр төлөх')+'</button></div><div class=\"box\"><div style=\"font-weight:800;font-size:15px\">Хадгалсан ('+savedMovies.length+')</div><div style=\"margin-top:8px;color:#d4d4d8;font-size:13px\">'+(savedMovies.length?savedMovies.map(function(m){return '<div style=\"padding:6px 0;border-bottom:1px solid #26221b;cursor:pointer\" onclick=\"openModal('+m.id+',false)\">▶ '+m.title+'</div>';}).join(''):'Хадгалсан кино алга.')+'</div></div><div class=\"box\"><div style=\"font-weight:800;font-size:15px\">Төлбөрийн түүх</div><div style=\"margin-top:8px;color:#d4d4d8;font-size:13px\">'+(pays||'Төлбөр бүртгэгдээгүй.')+'</div></div><div class=\"box\"><div style=\"font-weight:700;font-size:14px\">Дугаар солих</div><input id=\"l_phone\" class=\"input\" value=\"'+phone+'\" placeholder=\"Утас\"><input id=\"l_pin\" class=\"input\" value=\"'+pin+'\" placeholder=\"PIN\"><button class=\"btn-gold\" style=\"margin-top:10px\" onclick=\"saveLogin()\">Хадгалах</button></div>';renderModal();return;}"
     + "var qEl=document.getElementById('q');var q=norm(qEl?qEl.value:'');"
     + "var filtered=movies.filter(function(m){var okG=!selectedGenre||m.genre===selectedGenre;var okQ=!q||norm(m.title).indexOf(q)!==-1||norm(m.genre).indexOf(q)!==-1||String(m.id)===q;return okG&&okQ;});"
@@ -239,7 +279,9 @@ function renderHtml(route) {
     + "window.toggleSave=function(id){var i=savedIds.indexOf(id);if(i===-1)savedIds.push(id);else savedIds.splice(i,1);localStorage.setItem('ks_saved',JSON.stringify(savedIds));renderModal();};"
     + "window.saveLogin=function(){phone=(document.getElementById('l_phone').value||'').replace(/\\D/g,'');pin=document.getElementById('l_pin').value||'';localStorage.setItem('ks_phone',phone);localStorage.setItem('ks_pin',pin);loadState();};"
     + "window.sendReceipt=async function(movieId){var pEl=document.getElementById('r_phone');var nEl=document.getElementById('r_note');phone=(pEl?pEl.value:phone).replace(/\\D/g,'');localStorage.setItem('ks_phone',phone);var note=nEl?nEl.value:'';var r=await fetch('/api/receipt',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone:phone,pin:pin,movieId:movieId,plan:selectedPlan,note:note})}).then(function(res){return res.json();});rec=r.record||rec;payMsg='Баримт бүртгэгдлээ (pending). Админ баталснаар нээгдэнэ.';renderModal();render();};"
-    + "window.approveAdmin=async function(){var out=document.getElementById('a_out');var p=(document.getElementById('a_phone').value||'').replace(/\\D/g,'');var pn=document.getElementById('a_pin').value||'';var plan=document.getElementById('a_plan').value;var movieId=Number(document.getElementById('a_movie').value||0);var key=document.getElementById('a_key').value||'';out.textContent='Илгээж байна...';try{var res=await fetch('/api/approve',{method:'POST',headers:{'content-type':'application/json','x-admin-key':key},body:JSON.stringify({phone:p,pin:pn,plan:plan,movieId:movieId,adminKey:key})});var data=await res.json();out.textContent=JSON.stringify(data,null,2);if(res.ok&&p===phone){rec=data.record||rec;}}catch(e){out.textContent='Алдаа: '+e.message;}};"
+    + "window.loadPending=async function(){var out=document.getElementById('a_out');adminKey=(document.getElementById('a_key').value||'').trim();sessionStorage.setItem('ks_admin_key',adminKey);if(out)out.textContent='Татаж байна...';try{var res=await fetch('/api/pending',{headers:{'x-admin-key':adminKey}});var data=await res.json();if(!res.ok){if(out)out.textContent=JSON.stringify(data,null,2);return;}pendingItems=data.items||[];render();if(document.getElementById('a_out'))document.getElementById('a_out').textContent='Хүсэлт: '+pendingItems.length;}catch(e){if(out)out.textContent='Алдаа: '+e.message;}};"
+    + "window.fillPending=function(idx){var it=pendingItems[idx];if(!it)return;document.getElementById('a_phone').value=it.phone||'';document.getElementById('a_pin').value=it.pin||'';document.getElementById('a_plan').value=it.plan==='vip'?'vip':'single';document.getElementById('a_movie').value=it.movieId||21;};"
+    + "window.approveAdmin=async function(){var out=document.getElementById('a_out');var p=(document.getElementById('a_phone').value||'').replace(/\\D/g,'');var pn=document.getElementById('a_pin').value||'';var plan=document.getElementById('a_plan').value;var movieId=Number(document.getElementById('a_movie').value||0);var key=(document.getElementById('a_key').value||'').trim();adminKey=key;sessionStorage.setItem('ks_admin_key',adminKey);out.textContent='Илгээж байна...';try{var res=await fetch('/api/approve',{method:'POST',headers:{'content-type':'application/json','x-admin-key':key},body:JSON.stringify({phone:p,pin:pn,plan:plan,movieId:movieId,adminKey:key})});var data=await res.json();out.textContent=JSON.stringify(data,null,2);if(res.ok){pendingItems=pendingItems.filter(function(x){return x.phone!==p;});if(p===phone)rec=data.record||rec;render();}}catch(e){out.textContent='Алдаа: '+e.message;}};"
     + "render();loadState();"
     + "</script></body></html>";
 }
