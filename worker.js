@@ -178,6 +178,57 @@ export default {
       return json({ ok: true, status: "approved", record });
     }
 
+    if (url.pathname === "/admin") {
+      const adminHtml = `<!doctype html>
+<html lang="mn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>КиноСан Админ</title>
+  <style>
+    body{margin:0;background:#0b0c0e;color:#f4f6f8;font-family:system-ui,-apple-system,sans-serif;padding:16px}
+    .box{max-width:440px;margin:0 auto;background:#15171c;border:1px solid #262a33;border-radius:14px;padding:16px}
+    input,select,button{width:100%;box-sizing:border-box;margin-top:10px;padding:12px;border-radius:10px;border:1px solid #262a33;font-size:15px}
+    input,select{background:#101217;color:#f4f6f8}
+    button{background:#f59e0b;color:#111;font-weight:800;border:none;cursor:pointer}
+    pre{background:#0a0c10;border:1px solid #262a33;border-radius:10px;padding:10px;font-size:12px;overflow:auto;margin-top:12px}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2 style="margin:0 0 8px;">Админ баталгаажуулалт</h2>
+    <input id="phone" placeholder="Утас (жнь: 66910065)" />
+    <input id="pin" placeholder="4 оронтой PIN (жнь: 2004)" />
+    <select id="plan">
+      <option value="vip">VIP багц (9,900₮)</option>
+      <option value="single">Нэг кино (4,400₮)</option>
+    </select>
+    <input id="movieId" type="number" value="20" placeholder="Movie ID" />
+    <input id="adminKey" type="password" placeholder="ADMIN_KEY" />
+    <button onclick="approve()">Батлах</button>
+    <pre id="out">Бэлэн.</pre>
+  </div>
+  <script>
+    async function approve(){
+      const phone = document.getElementById("phone").value.trim();
+      const pin = document.getElementById("pin").value.trim();
+      const plan = document.getElementById("plan").value;
+      const movieId = Number(document.getElementById("movieId").value || 20);
+      const adminKey = document.getElementById("adminKey").value.trim();
+      const res = await fetch("/api/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-admin-key": adminKey },
+        body: JSON.stringify({ phone, pin, plan, movieId, adminKey })
+      });
+      const data = await res.json();
+      document.getElementById("out").textContent = JSON.stringify(data, null, 2);
+    }
+  </script>
+</body>
+</html>`;
+      return new Response(adminHtml, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+
     const html = `<!doctype html>
 <html lang="mn">
 <head>
@@ -296,12 +347,6 @@ export default {
       <div class="card">
         <div style="font-weight:700;margin-bottom:6px;">Төлөв / Хариу</div>
         <pre id="out">Бэлэн.</pre>
-      </div>
-
-      <div class="card">
-        <div style="font-weight:700;">Админ баталгаажуулалт</div>
-        <input id="adminKey" type="password" placeholder="ADMIN_KEY" />
-        <button class="btn-gold" style="margin-top:10px;" onclick="approveUser()">Сонгосон утас/PIN-ийг батлах</button>
       </div>
     </div>
 
@@ -439,24 +484,6 @@ export default {
         state.unlockedIds = Array.isArray(data.unlockedIds) ? data.unlockedIds : [];
       }
       updateMe(data.status || "unpaid");
-      document.getElementById("out").textContent = JSON.stringify(data, null, 2);
-    }
-
-    async function approveUser() {
-      const { phone, pin } = creds();
-      const adminKey = document.getElementById("adminKey").value.trim();
-      const res = await fetch("/api/approve", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-admin-key": adminKey },
-        body: JSON.stringify({ phone, pin, plan: state.plan, movieId: state.selectedMovieId, adminKey })
-      });
-      const data = await res.json();
-      if (data.ok && data.record) {
-        state.vipActive = Boolean(data.record.vipActive);
-        state.unlockedIds = Array.isArray(data.record.unlockedIds) ? data.record.unlockedIds : [];
-        onMovieClick(state.selectedMovieId);
-      }
-      updateMe(data.status || "approved");
       document.getElementById("out").textContent = JSON.stringify(data, null, 2);
     }
 
