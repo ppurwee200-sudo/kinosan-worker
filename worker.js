@@ -64,7 +64,6 @@ const MOVIES = [...NEW_MOVIES, ...LEGACY_MOVIES];
 const cleanPhone = (p) => String(p || "").replace(/\D/g, "");
 const userKey = (p) => "user:" + cleanPhone(p);
 const pendingKey = (p) => "pending:" + cleanPhone(p);
-const otpKey = (p) => "otp:" + cleanPhone(p);
 const sessionKey = (t) => "session:" + String(t || "").trim();
 
 function makeMemberId() {
@@ -74,11 +73,23 @@ function makeMemberId() {
 function defaultRecord(phone) {
   return {
     phone: cleanPhone(phone),
+    pin: "",
     memberId: makeMemberId(),
     status: "unpaid",
     vipActive: false,
     unlockedIds: [],
     payments: []
+  };
+}
+
+function sanitizeRecord(r) {
+  return {
+    phone: r.phone,
+    memberId: r.memberId,
+    status: r.status || "unpaid",
+    vipActive: Boolean(r.vipActive),
+    unlockedIds: r.unlockedIds || [],
+    payments: r.payments || []
   };
 }
 
@@ -104,56 +115,47 @@ export default {
       return jsonRes({ ok: true, movies: MOVIES });
     }
 
-    if (url.pathname === "/api/otp" && request.method === "POST") {
+    if (url.pathname === "/api/auth" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
-      const action = body.action;
+      const mode = body.mode === "register" ? "register" : "login";
       const phone = cleanPhone(body.phone);
+      const pin = String(body.pin || "").trim();
 
-      if (phone.length < 8) {
-        return jsonRes({ ok: false, error: "8 оронтой утасны дугаар оруулна уу." }, 400);
+      if (phone.length < 8 || pin.length < 4) {
+        return jsonRes({ ok: false, error: "8 оронтой утасны дугаар болон 4+ оронтой PIN оруулна уу." }, 400);
       }
 
-      if (action === "send") {
-        const code = String(Math.floor(100000 + Math.random() * 900000));
-        if (db) {
-          await db.put(
-            otpKey(phone),
-            JSON.stringify({ code, expiresAt: Date.now() + 5 * 60 * 1000 }),
-            { expirationTtl: 300 }
-          );
+      const key = userKey(phone);
+      const existing = db ? await db.get(key, "json") : null;
+
+      if (mode === "register") {
+        if (existing && existing.pin) {
+          return jsonRes({ ok: false, error: "Энэ дугаар бүртгэлтэй байна. Нэвтрэх табаар орно уу." }, 409);
         }
-        // TODO: SMS API холбохдоо энэ code-ийг phone дугаар руу илгээнэ.
-        return jsonRes({
-          ok: true,
-          message: "Баталгаажуулах код илгээлээ (5 минут хүчинтэй)."
+        const rec = Object.assign(defaultRecord(phone), existing || {}, {
+          phone,
+          pin,
+          memberId: (existing && existing.memberId && existing.memberId !== "SK9IM7HGM4") ? existing.memberId : makeMemberId()
         });
-      }
-
-      if (action === "verify") {
-        const code = String(body.code || "").trim();
-        const rec = db ? await db.get(otpKey(phone), "json") : null;
-        if (!rec || Date.now() > rec.expiresAt || rec.code !== code) {
-          return jsonRes({ ok: false, error: "Код буруу эсвэл хугацаа дууссан байна." }, 401);
-        }
-        if (db) await db.delete(otpKey(phone));
-
-        let user = db ? await db.get(userKey(phone), "json") : null;
-        if (!user) {
-          user = defaultRecord(phone);
-        } else if (!user.memberId || user.memberId === "SK9IM7HGM4") {
-          user.memberId = makeMemberId();
-        }
-        if (db) await db.put(userKey(phone), JSON.stringify(user));
+        if (db) await db.put(key, JSON.stringify(rec));
 
         const token = crypto.randomUUID();
-        if (db) {
-          await db.put(sessionKey(token), JSON.stringify({ phone }), { expirationTtl: 60 * 60 * 24 * 30 });
-        }
-
-        return jsonRes({ ok: true, token, record: user });
+        if (db) await db.put(sessionKey(token), JSON.stringify({ phone }), { expirationTtl: 60 * 60 * 24 * 30 });
+        return jsonRes({ ok: true, token, record: sanitizeRecord(rec) });
       }
 
-      return jsonRes({ ok: false, error: "Тодорхойгүй үйлдэл." }, 400);
+      if (!existing || !existing.pin || existing.pin !== pin) {
+        return jsonRes({ ok: false, error: "Дугаар эсвэл PIN буруу байна. Шинэ бол Бүртгүүлэх дарна уу." }, 401);
+      }
+
+      if (!existing.memberId || existing.memberId === "SK9IM7HGM4") {
+        existing.memberId = makeMemberId();
+        if (db) await db.put(key, JSON.stringify(existing));
+      }
+
+      const token = crypto.randomUUID();
+      if (db) await db.put(sessionKey(token), JSON.stringify({ phone }), { expirationTtl: 60 * 60 * 24 * 30 });
+      return jsonRes({ ok: true, token, record: sanitizeRecord(existing) });
     }
 
     if (url.pathname === "/api/status") {
@@ -166,8 +168,10 @@ export default {
         return jsonRes({ ok: true, authenticated: false, status: "unpaid", record: null });
       }
       const saved = await db.get(userKey(sess.phone), "json");
-      const record = saved ? Object.assign(defaultRecord(sess.phone), saved) : defaultRecord(sess.phone);
-      return jsonRes({ ok: true, authenticated: true, status: record.status, record });
+      if (!saved) {
+        return jsonRes({ ok: true, authenticated: false, status: "unpaid", record: null });
+      }
+      return jsonRes({ ok: true, authenticated: true, status: saved.status || "unpaid", record: sanitizeRecord(saved) });
     }
 
     if (url.pathname === "/api/logout" && request.method === "POST") {
@@ -185,7 +189,7 @@ export default {
         if (sess && sess.phone) phone = cleanPhone(sess.phone);
       }
       if (phone.length < 8) {
-        return jsonRes({ ok: false, error: "Эхлээд утасны дугаараараа нэвтэрнэ үү." }, 401);
+        return jsonRes({ ok: false, error: "Эхлээд нэвтэрнэ үү." }, 401);
       }
 
       const movieId = Number(body.movieId || 0);
@@ -207,7 +211,7 @@ export default {
         updatedAt
       });
 
-      if (db && phone) {
+      if (db) {
         await db.put(key, JSON.stringify(next));
         await db.put(pendingKey(phone), JSON.stringify({
           phone,
@@ -218,7 +222,7 @@ export default {
           updatedAt
         }));
       }
-      return jsonRes({ ok: true, status: next.status, record: next });
+      return jsonRes({ ok: true, status: next.status, record: sanitizeRecord(next) });
     }
 
     if (url.pathname === "/api/pending") {
@@ -264,7 +268,7 @@ export default {
         await db.put(key, JSON.stringify(next));
         await db.delete(pendingKey(phone));
       }
-      return jsonRes({ ok: true, status: "active", record: next });
+      return jsonRes({ ok: true, status: "active", record: sanitizeRecord(next) });
     }
 
     if (url.pathname === "/" || url.pathname === "/me" || url.pathname === "/admin") {
@@ -300,7 +304,7 @@ function renderHtml(route) {
     + ".hero-actions{display:flex;justify-content:center;gap:10px;margin-top:14px;flex-wrap:wrap}"
     + ".btn-gold{background:#f59e0b;color:#111;border:0;padding:10px 18px;border-radius:10px;font-weight:800;font-size:14px;cursor:pointer}"
     + ".btn-dark{background:#23201b;color:#f4f4f5;border:1px solid #3a342a;padding:10px 16px;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer}"
-    + ".btn-sm{background:#28231b;color:#fbbf24;border:1px solid #57431b;padding:7px 12px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer}"
+    + ".btn-sm{background:#28231b;color:#fbbf24;border:1px solid #57431b;padding:7px 12px;border-radius:8px;font-weight:700;font-size:12px;cursor:pointer;white-space:nowrap}"
     + ".banner{margin-top:14px;background:linear-gradient(90deg,#2c1e07,#18130a);border:1px solid #785312;border-radius:16px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px}"
     + ".pill{display:inline-block;background:#f59e0b;color:#111;font-size:11px;font-weight:800;padding:3px 8px;border-radius:6px;margin-bottom:6px}"
     + ".sec-head{display:flex;justify-content:space-between;align-items:center;margin:22px 0 10px}"
@@ -337,7 +341,7 @@ function renderHtml(route) {
     + ".box{background:#151310;border:1px solid #2b251c;border-radius:14px;padding:14px;margin-top:12px}"
     + ".req-item{border-top:1px solid #26221b;padding:10px 0;display:flex;justify-content:space-between;align-items:center;gap:8px}"
     + "</style></head><body>"
-    + "<div class=\"top\"><div class=\"brand\" onclick=\"go('/')\"><span class=\"mark\">▶</span><span>КиноСан</span></div><input id=\"q\" class=\"search\" placeholder=\"Кино хайх\" oninput=\"render()\"></div>"
+    + "<div class=\"top\"><div class=\"brand\" onclick=\"go('/')\"><span class=\"mark\">▶</span><span>КиноСан</span></div><input id=\"q\" class=\"search\" placeholder=\"Кино хайх\" oninput=\"render()\"><button id=\"topAuthBtn\" class=\"btn-sm\" onclick=\"go('/me')\">Нэвтрэх</button></div>"
     + "<div class=\"wrap\" id=\"app\"></div>"
     + "<div id=\"modalRoot\"></div>"
     + "<div class=\"nav\">"
@@ -351,9 +355,9 @@ function renderHtml(route) {
     + "var movies=" + safeMovies + ";"
     + "var genres=" + safeGenres + ";"
     + "var selectedGenre='';"
-    + "var authToken=localStorage.getItem('ks_otp_token_v2')||'';"
-    + "var phone=localStorage.getItem('ks_otp_phone_v2')||'';"
-    + "var otpSent=false;var authMsg='';"
+    + "var authToken=localStorage.getItem('ks_token_v3')||'';"
+    + "var phone=localStorage.getItem('ks_phone_v3')||'';"
+    + "var authMode='login';var authMsg='';"
     + "var adminKey=sessionStorage.getItem('ks_admin_key')||'';"
     + "var pendingItems=[];"
     + "var savedIds=JSON.parse(localStorage.getItem('ks_saved')||'[]');"
@@ -366,20 +370,21 @@ function renderHtml(route) {
     + "function maskPhone(p){var d=String(p||'').replace(/\\D/g,'');return d.length>=6?d.slice(0,2)+'**'+d.slice(-4):d;}"
     + "function canWatch(m){return Boolean(isLoggedIn() && (rec.vipActive||rec.status==='active'||rec.status==='paid'||(rec.unlockedIds||[]).indexOf(m.id)!==-1));}"
     + "function playerHtml(url){if(!url)return '<div class=\"box\" style=\"color:#fbbf24;font-size:13px\">Эрх нээгдсэн. Видео холбоос удахгүй нэмэгдэнэ.</div>';var sm=url.match(/streamable\\.com\\/(?:e\\/)?([a-zA-Z0-9]+)/);if(sm)return '<iframe src=\"https://streamable.com/e/'+sm[1]+'\" allowfullscreen style=\"width:100%;aspect-ratio:16/9;border:0;margin-top:12px;border-radius:12px;background:#000\"></iframe>';return '<video controls autoplay style=\"width:100%;margin-top:12px;border-radius:12px;background:#000\" src=\"'+url+'\"></video>';}"
-    + "async function loadState(){if(!authToken){rec={memberId:'',status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};render();return;}try{var s=await fetch('/api/status',{headers:{'authorization':'Bearer '+authToken}}).then(function(r){return r.json();});if(s.authenticated && s.record){rec=s.record;phone=s.record.phone||phone;localStorage.setItem('ks_otp_phone_v2',phone);}else{authToken='';phone='';localStorage.removeItem('ks_otp_token_v2');localStorage.removeItem('ks_otp_phone_v2');rec={memberId:'',status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};}}catch(e){}render();}"
+    + "async function loadState(){if(!authToken){rec={memberId:'',status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};render();return;}try{var s=await fetch('/api/status',{headers:{'authorization':'Bearer '+authToken}}).then(function(r){return r.json();});if(s.authenticated && s.record){rec=s.record;phone=s.record.phone||phone;localStorage.setItem('ks_phone_v3',phone);}else{authToken='';phone='';localStorage.removeItem('ks_token_v3');localStorage.removeItem('ks_phone_v3');rec={memberId:'',status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};}}catch(e){}render();}"
     + "function cardHtml(m){var ok=canWatch(m);var img=m.poster?'<img src=\"'+m.poster+'\" alt=\"'+m.title+'\" loading=\"lazy\" onerror=\"this.style.display=\\'none\\'\">':'';return '<div class=\"m-card\" onclick=\"openModal('+m.id+',false)\"><div class=\"m-poster\">'+img+'<span class=\"m-badge\">'+(ok?'Нээлттэй':m.price)+'</span><span class=\"m-dur\">'+m.duration+'</span></div><div class=\"m-title\">'+m.title+'</div><div class=\"m-meta\">'+m.genre+' • '+m.year+'</div></div>';}"
     + "function renderPendingHtml(){if(!pendingItems.length)return '<div style=\"color:#a1a1aa;font-size:13px;margin-top:8px\">Хүлээгдэж буй хүсэлт алга.</div>';return pendingItems.map(function(it,idx){return '<div class=\"req-item\"><div><div style=\"font-weight:700;font-size:13px\">'+(it.phone||'')+' • '+(it.plan==='vip'?'VIP (9,900₮)':'Кино #'+(it.movieId||'')+' '+(it.movieTitle||''))+'</div><div style=\"font-size:12px;color:#a1a1aa\">'+(it.note||'Тэмдэглэлгүй')+'</div></div><button class=\"btn-sm\" onclick=\"fillPending('+idx+')\">Бөглөх</button></div>';}).join('');}"
     + "function render(){"
     + "document.getElementById('n_home').className=route==='/'?'active':'';"
     + "document.getElementById('n_me').className=route==='/me'?'active':'';"
+    + "var tb=document.getElementById('topAuthBtn');if(tb){tb.textContent=isLoggedIn()?maskPhone(phone):'Нэвтрэх';}"
     + "var app=document.getElementById('app');"
     + "if(route==='/admin'){app.innerHTML='<div class=\"box\"><div style=\"font-weight:800;font-size:17px\">Админ самбар</div><input id=\"a_key\" class=\"input\" type=\"password\" value=\"'+adminKey+'\" placeholder=\"ADMIN_KEY\"><div class=\"modal-actions\"><button class=\"btn-dark\" onclick=\"loadPending()\">Хүсэлт татах</button><button class=\"btn-dark\" onclick=\"go(\\'/me\\')\">Миний руу</button></div><div id=\"a_pending\" style=\"margin-top:10px\">'+renderPendingHtml()+'</div><input id=\"a_phone\" class=\"input\" value=\"\" placeholder=\"Утас\"><select id=\"a_plan\" class=\"select\"><option value=\"single\">Нэг кино (4,400₮)</option><option value=\"vip\">VIP багц • 1 жил (9,900₮)</option></select><input id=\"a_movie\" class=\"input\" value=\"21\" placeholder=\"Киноны ID\"><div class=\"modal-actions\"><button class=\"btn-gold\" onclick=\"approveAdmin()\">Батлах</button><button class=\"btn-dark\" onclick=\"go(\\'/\\')\">Нүүр руу</button></div><pre id=\"a_out\" class=\"box\" style=\"white-space:pre-wrap;color:#a1a1aa;font-size:12px\">Бэлэн.</pre></div>';renderModal();return;}"
     + "if(route==='/me'){"
     + "if(!isLoggedIn()){"
-    + "app.innerHTML='<div class=\"box\"><div style=\"font-weight:800;font-size:18px\">Нэвтрэх / Бүртгүүлэх</div><div style=\"font-size:12.5px;color:#a1a1aa;margin-top:4px\">Утасны дугаараа оруулаад 6 оронтой код авч нэвтэрнэ.</div><input id=\"otp_phone\" class=\"input\" type=\"tel\" value=\"'+phone+'\" placeholder=\"Утасны дугаар (8 орон)\" autocomplete=\"off\"><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"sendOtp()\">Код авах</button>'+(otpSent?'<input id=\"otp_code\" class=\"input\" type=\"text\" maxlength=\"6\" placeholder=\"6 оронтой код\" autocomplete=\"one-time-code\"><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"verifyOtp()\">Баталгаажуулж нэвтрэх</button>':'')+(authMsg?'<div style=\"margin-top:10px;font-size:12.5px;color:#fbbf24\">'+authMsg+'</div>':'')+'</div>';"
+    + "app.innerHTML='<div class=\"box\"><div style=\"display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px\"><button class=\"'+(authMode==='login'?'btn-gold':'btn-dark')+'\" onclick=\"authMode=\\'login\\';authMsg=\\'\\';render()\">Нэвтрэх</button><button class=\"'+(authMode==='register'?'btn-gold':'btn-dark')+'\" onclick=\"authMode=\\'register\\';authMsg=\\'\\';render()\">Бүртгүүлэх</button></div><div style=\"font-weight:800;font-size:18px\">'+(authMode==='register'?'Шинэ бүртгэл үүсгэх':'Бүртгэлээрээ нэвтрэх')+'</div><input id=\"auth_phone\" class=\"input\" type=\"tel\" value=\"'+phone+'\" placeholder=\"Утасны дугаар (8 орон)\" autocomplete=\"off\"><input id=\"auth_pin\" class=\"input\" type=\"password\" maxlength=\"8\" placeholder=\"PIN код (4+ орон)\" autocomplete=\"new-password\"><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"submitAuth()\">'+(authMode==='register'?'Бүртгүүлэх':'Нэвтрэх')+'</button>'+(authMsg?'<div style=\"margin-top:10px;font-size:12.5px;color:#fbbf24\">'+authMsg+'</div>':'')+'</div>';"
     + "renderModal();return;"
     + "}"
-    + "var paid=Boolean(rec.vipActive||rec.status==='active'||rec.status==='paid');var savedMovies=movies.filter(function(m){return savedIds.indexOf(m.id)!==-1;});var pays=(rec.payments||[]).map(function(p){return '<div style=\"padding:6px 0;border-bottom:1px solid #26221b\">'+p.date+' • '+p.title+'</div>';}).join('');app.innerHTML='<div class=\"box\" style=\"display:flex;justify-content:space-between;align-items:center;gap:10px\"><div><div style=\"font-weight:800;font-size:19px\">'+maskPhone(phone)+'</div><div style=\"font-size:12px;color:#a1a1aa\">ID '+(rec.memberId||'-')+' • Төлөв: '+(rec.status||'unpaid')+'</div></div><button class=\"btn-dark\" onclick=\"logoutOtp()\">Гарах</button></div><div class=\"banner\"><div><span class=\"pill\">'+(paid?'Идэвхтэй':'Төлбөртэй')+'</span><div style=\"font-weight:800;font-size:16px\">'+(paid?(rec.vipActive?'VIP багц идэвхтэй':'Төлбөр баталгаажсан'):'5000 кино, 1 жил • 9,900₮')+'</div><div style=\"font-size:12px;color:#d4d4d8;margin-top:2px\">Нэг кино: 4,400₮</div></div><button class=\"btn-gold\" onclick=\"openModal('+(movies[0]?movies[0].id:1)+',false)\">'+(paid?'Кино үзэх':'Төлбөр төлөх')+'</button></div><div class=\"box\"><div style=\"font-weight:800;font-size:15px\">Хадгалсан ('+savedMovies.length+')</div><div style=\"margin-top:8px;color:#d4d4d8;font-size:13px\">'+(savedMovies.length?savedMovies.map(function(m){return '<div style=\"padding:6px 0;border-bottom:1px solid #26221b;cursor:pointer\" onclick=\"openModal('+m.id+',false)\">▶ '+m.title+'</div>';}).join(''):'Хадгалсан кино алга.')+'</div></div><div class=\"box\"><div style=\"font-weight:800;font-size:15px\">Төлбөрийн түүх</div><div style=\"margin-top:8px;color:#d4d4d8;font-size:13px\">'+(pays||'Төлбөр бүртгэгдээгүй.')+'</div></div>';renderModal();return;}"
+    + "var paid=Boolean(rec.vipActive||rec.status==='active'||rec.status==='paid');var savedMovies=movies.filter(function(m){return savedIds.indexOf(m.id)!==-1;});var pays=(rec.payments||[]).map(function(p){return '<div style=\"padding:6px 0;border-bottom:1px solid #26221b\">'+p.date+' • '+p.title+'</div>';}).join('');app.innerHTML='<div class=\"box\" style=\"display:flex;justify-content:space-between;align-items:center;gap:10px\"><div><div style=\"font-weight:800;font-size:19px\">'+maskPhone(phone)+'</div><div style=\"font-size:12px;color:#a1a1aa\">ID '+(rec.memberId||'-')+' • Төлөв: '+(rec.status||'unpaid')+'</div></div><button class=\"btn-dark\" onclick=\"logoutAuth()\">Гарах</button></div><div class=\"banner\"><div><span class=\"pill\">'+(paid?'Идэвхтэй':'Төлбөртэй')+'</span><div style=\"font-weight:800;font-size:16px\">'+(paid?(rec.vipActive?'VIP багц идэвхтэй':'Төлбөр баталгаажсан'):'5000 кино, 1 жил • 9,900₮')+'</div><div style=\"font-size:12px;color:#d4d4d8;margin-top:2px\">Нэг кино: 4,400₮</div></div><button class=\"btn-gold\" onclick=\"openModal('+(movies[0]?movies[0].id:1)+',false)\">'+(paid?'Кино үзэх':'Төлбөр төлөх')+'</button></div><div class=\"box\"><div style=\"font-weight:800;font-size:15px\">Хадгалсан ('+savedMovies.length+')</div><div style=\"margin-top:8px;color:#d4d4d8;font-size:13px\">'+(savedMovies.length?savedMovies.map(function(m){return '<div style=\"padding:6px 0;border-bottom:1px solid #26221b;cursor:pointer\" onclick=\"openModal('+m.id+',false)\">▶ '+m.title+'</div>';}).join(''):'Хадгалсан кино алга.')+'</div></div><div class=\"box\"><div style=\"font-weight:800;font-size:15px\">Төлбөрийн түүх</div><div style=\"margin-top:8px;color:#d4d4d8;font-size:13px\">'+(pays||'Төлбөр бүртгэгдээгүй.')+'</div></div>';renderModal();return;}"
     + "var qEl=document.getElementById('q');var q=norm(qEl?qEl.value:'');"
     + "var filtered=movies.filter(function(m){var okG=!selectedGenre||m.genre===selectedGenre;var okQ=!q||norm(m.title).indexOf(q)!==-1||norm(m.genre).indexOf(q)!==-1||String(m.id)===q;return okG&&okQ;});"
     + "var hero=movies[0];"
@@ -397,7 +402,7 @@ function renderHtml(route) {
     + "var saved=savedIds.indexOf(modalMovie.id)!==-1;"
     + "var ok=canWatch(modalMovie);"
     + "var thumbImg=modalMovie.poster?'<img src=\"'+modalMovie.poster+'\" alt=\"'+modalMovie.title+'\" onerror=\"this.style.display=\\'none\\'\">':'';"
-    + "var payHtml=ok?playerHtml(modalMovie.video):(playing?(!isLoggedIn()?'<div class=\"plan-box\"><div style=\"font-weight:800;font-size:14px\">Эхлээд нэвтэрнэ үү</div><div style=\"font-size:12.5px;color:#a1a1aa;margin-top:4px\">Төлбөр төлөхийн тулд утасны дугаараараа код авч нэвтрэх шаардлагатай.</div><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"go(\\'/me\\')\">Нэвтрэх рүү очих</button></div>':'<div class=\"plan-box\"><div style=\"font-weight:800;font-size:14px\">Багц сонгох</div><div class=\"plan-row\"><div class=\"plan-opt '+(selectedPlan==='single'?'active':'')+'\" onclick=\"pickPlan(\\'single\\')\"><div style=\"font-weight:800;font-size:13px\">Зөвхөн энэ кино</div><div style=\"color:#fbbf24;font-weight:800;margin-top:2px\">4,400₮</div></div><div class=\"plan-opt '+(selectedPlan==='vip'?'active':'')+'\" onclick=\"pickPlan(\\'vip\\')\"><div style=\"font-weight:800;font-size:13px\">VIP багц (1 жил)</div><div style=\"color:#fbbf24;font-weight:800;margin-top:2px\">9,900₮</div></div></div><div class=\"bank-box\"><b>ХААН банк:</b> 5314473318<br><b>Нэр:</b> П.Бат-Эрдэнэ<br><b>Дүн:</b> '+(selectedPlan==='vip'?'9,900₮':'4,400₮')+'</div><input id=\"r_phone\" class=\"input\" value=\"'+phone+'\" placeholder=\"Утасны дугаар\" readonly><input id=\"r_note\" class=\"input\" placeholder=\"Гүйлгээний утга / баримтын дугаар\"><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"sendReceipt('+modalMovie.id+')\">Баримт илгээх</button>'+(payMsg?'<div style=\"margin-top:8px;font-size:12.5px;color:#fbbf24\">'+payMsg+'</div>':'')+'</div>'):'<div class=\"plan-box\" style=\"display:flex;justify-content:space-between;align-items:center\"><div><div style=\"font-weight:800;font-size:13px\">Энэ кино '+modalMovie.price+'</div><div style=\"font-size:12px;color:#a1a1aa\">VIP багц (1 жил) 9,900₮</div></div><button class=\"btn-gold\" onclick=\"startPlay()\">Төлөх</button></div>');"
+    + "var payHtml=ok?playerHtml(modalMovie.video):(playing?(!isLoggedIn()?'<div class=\"plan-box\"><div style=\"font-weight:800;font-size:14px\">Эхлээд нэвтэрнэ үү</div><div style=\"font-size:12.5px;color:#a1a1aa;margin-top:4px\">Төлбөр төлөхийн тулд өөрийн дугаар, PIN-ээр нэвтэрнэ үү.</div><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"go(\\'/me\\')\">Нэвтрэх / Бүртгүүлэх</button></div>':'<div class=\"plan-box\"><div style=\"font-weight:800;font-size:14px\">Багц сонгох</div><div class=\"plan-row\"><div class=\"plan-opt '+(selectedPlan==='single'?'active':'')+'\" onclick=\"pickPlan(\\'single\\')\"><div style=\"font-weight:800;font-size:13px\">Зөвхөн энэ кино</div><div style=\"color:#fbbf24;font-weight:800;margin-top:2px\">4,400₮</div></div><div class=\"plan-opt '+(selectedPlan==='vip'?'active':'')+'\" onclick=\"pickPlan(\\'vip\\')\"><div style=\"font-weight:800;font-size:13px\">VIP багц (1 жил)</div><div style=\"color:#fbbf24;font-weight:800;margin-top:2px\">9,900₮</div></div></div><div class=\"bank-box\"><b>ХААН банк:</b> 5314473318<br><b>Нэр:</b> П.Бат-Эрдэнэ<br><b>Дүн:</b> '+(selectedPlan==='vip'?'9,900₮':'4,400₮')+'</div><input id=\"r_phone\" class=\"input\" value=\"'+phone+'\" placeholder=\"Утасны дугаар\" readonly><input id=\"r_note\" class=\"input\" placeholder=\"Гүйлгээний утга / баримтын дугаар\"><button class=\"btn-gold\" style=\"width:100%;margin-top:10px\" onclick=\"sendReceipt('+modalMovie.id+')\">Баримт илгээх</button>'+(payMsg?'<div style=\"margin-top:8px;font-size:12.5px;color:#fbbf24\">'+payMsg+'</div>':'')+'</div>'):'<div class=\"plan-box\" style=\"display:flex;justify-content:space-between;align-items:center\"><div><div style=\"font-weight:800;font-size:13px\">Энэ кино '+modalMovie.price+'</div><div style=\"font-size:12px;color:#a1a1aa\">VIP багц (1 жил) 9,900₮</div></div><button class=\"btn-gold\" onclick=\"startPlay()\">Төлөх</button></div>');"
     + "root.innerHTML='<div class=\"backdrop\" onclick=\"if(event.target===this)closeModal()\"><div class=\"modal\"><button class=\"close\" onclick=\"closeModal()\">✕</button><div class=\"m-head\"><div class=\"m-thumb\">'+thumbImg+'</div><div><div style=\"font-size:18px;font-weight:800\">'+modalMovie.title+'</div><div style=\"font-size:12px;color:#a1a1aa;margin-top:3px\">'+modalMovie.duration+' • HD • '+modalMovie.genre+'</div></div></div><div class=\"modal-actions\"><button class=\"btn-gold\" onclick=\"startPlay()\">'+(ok?'▶ Тоглуулах':'Төлбөр төлөх')+'</button><button class=\"btn-dark\" onclick=\"toggleSave('+modalMovie.id+')\">'+(saved?'♥ Хадгалсан':'♡ Хадгалах')+'</button></div>'+payHtml+'</div></div>';"
     + "}"
     + "window.openModal=function(id,autoPlay){modalMovie=movies.find(function(m){return m.id===id;})||null;playing=Boolean(autoPlay);payMsg='';renderModal();};"
@@ -407,9 +412,8 @@ function renderHtml(route) {
     + "window.pickGenre=function(g){selectedGenre=selectedGenre===g?'':g;render();};"
     + "window.clearGenre=function(){selectedGenre='';render();};"
     + "window.toggleSave=function(id){var i=savedIds.indexOf(id);if(i===-1)savedIds.push(id);else savedIds.splice(i,1);localStorage.setItem('ks_saved',JSON.stringify(savedIds));renderModal();};"
-    + "window.sendOtp=async function(){var el=document.getElementById('otp_phone');phone=(el?el.value:'').replace(/\\D/g,'');authMsg='Код илгээж байна...';render();try{var res=await fetch('/api/otp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'send',phone:phone})}).then(function(r){return r.json();});if(res.ok){otpSent=true;authMsg=res.message||'Код илгээлээ.';}else{authMsg=res.error||'Алдаа гарлаа.';}}catch(e){authMsg='Алдаа: '+e.message;}render();};"
-    + "window.verifyOtp=async function(){var cEl=document.getElementById('otp_code');var code=(cEl?cEl.value:'').trim();authMsg='Шалгаж байна...';render();try{var res=await fetch('/api/otp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'verify',phone:phone,code:code})}).then(function(r){return r.json();});if(res.ok && res.token){authToken=res.token;rec=res.record||rec;phone=rec.phone||phone;localStorage.setItem('ks_otp_token_v2',authToken);localStorage.setItem('ks_otp_phone_v2',phone);otpSent=false;authMsg='';}else{authMsg=res.error||'Код буруу байна.';}}catch(e){authMsg='Алдаа: '+e.message;}render();};"
-    + "window.logoutOtp=async function(){var t=authToken;authToken='';phone='';otpSent=false;authMsg='';rec={memberId:'',status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};localStorage.removeItem('ks_otp_token_v2');localStorage.removeItem('ks_otp_phone_v2');if(t){try{await fetch('/api/logout',{method:'POST',headers:{'authorization':'Bearer '+t}});}catch(e){}}render();};"
+    + "window.submitAuth=async function(){var pEl=document.getElementById('auth_phone');var pinEl=document.getElementById('auth_pin');var p=(pEl?pEl.value:'').replace(/\\D/g,'');var pn=(pinEl?pinEl.value:'').trim();authMsg='Түр хүлээнэ үү...';render();try{var res=await fetch('/api/auth',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({mode:authMode,phone:p,pin:pn})}).then(function(r){return r.json();});if(res.ok && res.token){authToken=res.token;phone=res.record.phone||p;rec=res.record;localStorage.setItem('ks_token_v3',authToken);localStorage.setItem('ks_phone_v3',phone);authMsg='';}else{authMsg=res.error||'Алдаа гарлаа.';}}catch(e){authMsg='Алдаа: '+e.message;}render();};"
+    + "window.logoutAuth=async function(){var t=authToken;authToken='';phone='';authMsg='';rec={memberId:'',status:'unpaid',vipActive:false,unlockedIds:[],payments:[]};localStorage.removeItem('ks_token_v3');localStorage.removeItem('ks_phone_v3');if(t){try{await fetch('/api/logout',{method:'POST',headers:{'authorization':'Bearer '+t}});}catch(e){}}render();};"
     + "window.sendReceipt=async function(movieId){if(!authToken){go('/me');return;}var nEl=document.getElementById('r_note');var note=nEl?nEl.value:'';var r=await fetch('/api/receipt',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+authToken},body:JSON.stringify({phone:phone,movieId:movieId,plan:selectedPlan,note:note})}).then(function(res){return res.json();});if(r.ok){rec=r.record||rec;payMsg='Баримт бүртгэгдлээ (pending). Админ баталснаар нээгдэнэ.';}else{payMsg=r.error||'Алдаа гарлаа.';}renderModal();render();};"
     + "window.loadPending=async function(){var out=document.getElementById('a_out');adminKey=(document.getElementById('a_key').value||'').trim();sessionStorage.setItem('ks_admin_key',adminKey);if(out)out.textContent='Татаж байна...';try{var res=await fetch('/api/pending',{headers:{'x-admin-key':adminKey}});var data=await res.json();if(!res.ok){if(out)out.textContent=JSON.stringify(data,null,2);return;}pendingItems=data.items||[];render();if(document.getElementById('a_out'))document.getElementById('a_out').textContent='Хүсэлт: '+pendingItems.length;}catch(e){if(out)out.textContent='Алдаа: '+e.message;}};"
     + "window.fillPending=function(idx){var it=pendingItems[idx];if(!it)return;document.getElementById('a_phone').value=it.phone||'';document.getElementById('a_plan').value=it.plan==='vip'?'vip':'single';document.getElementById('a_movie').value=it.movieId||21;};"
