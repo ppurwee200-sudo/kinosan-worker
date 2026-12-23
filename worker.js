@@ -32,12 +32,12 @@ const POSTERS = [
 ];
 
 const GENRES = [
-  { name: "Хайр дурлал", count: "300 кино" },
-  { name: "Гэр бүл", count: "427 кино" },
-  { name: "Гэрлэлт", count: "241 кино" },
-  { name: "Тэрбумтан", count: "207 кино" },
-  { name: "Адал явдал", count: "209 кино" },
-  { name: "Мафи, гэмт хэрэг", count: "111 кино" }
+  { name: "Хайр дурлал", count: "300 кино", img: POSTER_BASE + POSTERS[1] },
+  { name: "Гэр бүл", count: "427 кино", img: POSTER_BASE + POSTERS[0] },
+  { name: "Гэрлэлт", count: "241 кино", img: POSTER_BASE + POSTERS[3] },
+  { name: "Тэрбумтан", count: "207 кино", img: POSTER_BASE + POSTERS[5] },
+  { name: "Адал явдал", count: "209 кино", img: POSTER_BASE + POSTERS[2] },
+  { name: "Мафи, гэмт хэрэг", count: "111 кино", img: POSTER_BASE + POSTERS[7] }
 ];
 
 const PLANS = [
@@ -394,7 +394,10 @@ function renderHtml(route) {
     + ".chip{background:#191714;border:1px solid #2e2920;color:#d4d4d8;padding:7px 13px;border-radius:999px;font-size:12.5px;font-weight:700;cursor:pointer}"
     + ".chip.active{background:#f59e0b;color:#111;border-color:#f59e0b}"
     + ".g-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}"
-    + ".g-card{border-radius:12px;border:1px solid #28231b;padding:16px 14px;cursor:pointer;min-height:84px;display:flex;flex-direction:column;justify-content:flex-end;background:linear-gradient(120deg,rgba(245,158,11,0.22),rgba(18,16,13,0.95))}"
+    + ".g-card{position:relative;overflow:hidden;border-radius:12px;border:1px solid #28231b;padding:16px 14px;cursor:pointer;min-height:96px;display:flex;flex-direction:column;justify-content:flex-end;background:#141210}"
+    + ".g-card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.42;display:block}"
+    + ".g-card::after{content:\"\";position:absolute;inset:0;background:linear-gradient(180deg,rgba(12,10,18,0.25) 0%,rgba(12,10,18,0.88) 100%)}"
+    + ".g-name,.g-cnt{position:relative;z-index:2}"
     + ".g-name{font-size:15px;font-weight:800}"
     + ".g-cnt{font-size:12px;color:#d4d4d8;margin-top:2px}"
     + ".m-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}"
@@ -458,13 +461,17 @@ function renderHtml(route) {
     + "var pendingItems=[];"
     + "var rec={memberId:'',createdAt:'',status:'unpaid',vipActive:false,expiresAt:'',unlockedIds:[],savedIds:[],payments:[]};"
     + "var modalMovie=null;var modalMode='movie';var payMethod='qpay';var playing=false;var selectedPlan='1m';var payMsg='';var showWelcome=false;"
+    + "window.__heroIntroDone=window.__heroIntroDone||false;"
+    + "var heroSoundUnlocked=false;"
     + "function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
     + "function norm(s){return String(s||'').toLowerCase().trim();}"
     + "function isLoggedIn(){return Boolean(authToken && phone);}"
     + "function maskPhone(p){var d=String(p||'').replace(/\\D/g,'');return d.length>=6?d.slice(0,2)+'**'+d.slice(-4):d;}"
     + "function canWatch(m){if(!isLoggedIn()||!m||!m.id)return false;return Boolean(rec.vipActive||(rec.unlockedIds||[]).indexOf(m.id)!==-1);}"
     + "function daysLeft(){if(!rec.expiresAt)return 0;var d=Math.ceil((Date.parse(rec.expiresAt)-Date.now())/86400000);return d>0?d:0;}"
-    + "function playHero(){var hv=document.getElementById('heroVid');if(!hv)return;hv.muted=true;hv.defaultMuted=true;var p=hv.play();if(p&&p.catch){p.catch(function(){});}}"
+    + "function syncSoundBtn(hv){var sb=document.getElementById('soundBtn');if(!sb||!hv)return;if(window.__heroIntroDone){sb.textContent=hv.muted?'🔇 Loop':'🔊 Дуутай';}else{sb.textContent=hv.muted?'🔇 Дуугүй':'🔊 Эхлэл';}}"
+    + "function playHero(){var hv=document.getElementById('heroVid');if(!hv)return;if(!hv.dataset.bound){hv.dataset.bound='1';hv.addEventListener('ended',function(){window.__heroIntroDone=true;hv.loop=true;hv.muted=true;hv.defaultMuted=true;syncSoundBtn(hv);hv.play().catch(function(){});});}if(window.__heroIntroDone){hv.loop=true;hv.muted=true;hv.defaultMuted=true;syncSoundBtn(hv);hv.play().catch(function(){});return;}if(hv.dataset.started)return;hv.dataset.started='1';hv.loop=false;hv.muted=false;hv.defaultMuted=false;hv.volume=1;var p=hv.play();if(p&&p.catch){p.catch(function(){hv.muted=true;hv.defaultMuted=true;syncSoundBtn(hv);hv.play().catch(function(){});});}syncSoundBtn(hv);}"
+    + "window.toggleHeroSound=function(){var hv=document.getElementById('heroVid');if(!hv)return;hv.muted=!hv.muted;hv.defaultMuted=hv.muted;heroSoundUnlocked=!hv.muted;if(!hv.muted){hv.volume=1;hv.play().catch(function(){});}syncSoundBtn(hv);};"
     + "window.copyText=function(txt,btn){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(function(){if(btn){var o=btn.textContent;btn.textContent='Хуулсан ✓';setTimeout(function(){btn.textContent=o;},1500);}});}else{var el=document.createElement('textarea');el.value=txt;document.body.appendChild(el);el.select();document.execCommand('copy');document.body.removeChild(el);if(btn){var o=btn.textContent;btn.textContent='Хуулсан ✓';setTimeout(function(){btn.textContent=o;},1500);}}};"
     + "function playerHtml(url){return '<div class=\"box\" style=\"color:#fbbf24;font-size:13px\">Эрх нээгдсэн. Видео холбоос удахгүй нэмэгдэнэ.</div>';}"
     + "function go(path){history.pushState({},'',path);currentRoute=path;modalMovie=null;playing=false;render();}"
@@ -486,13 +493,13 @@ function renderHtml(route) {
     + "var qEl=document.getElementById('q');var q=norm(qEl?qEl.value:'');"
     + "var filtered=movies.filter(function(m){var okG=!selectedGenre||m.genre===selectedGenre;var okQ=!q||norm(m.title).indexOf(q)!==-1||norm(m.genre).indexOf(q)!==-1||String(m.id)===q;return okG&&okQ;});"
     + "var hero=movies[0];"
-    + "var heroMedia='<video id=\"heroVid\" src=\"'+esc(INTRO_VIDEO_URL)+'\" autoplay loop muted playsinline disablepictureinpicture controlslist=\"nodownload nofullscreen noremoteplayback\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none\"></video>';"
+    + "var heroMedia='<video id=\"heroVid\" src=\"'+esc(INTRO_VIDEO_URL)+'\" playsinline preload=\"auto\" disablepictureinpicture controlslist=\"nodownload nofullscreen noremoteplayback\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block\"></video><button type=\"button\" id=\"soundBtn\" onclick=\"event.stopPropagation();toggleHeroSound()\" style=\"position:absolute;right:10px;bottom:10px;z-index:5;background:rgba(0,0,0,0.65);color:#fbbf24;border:1px solid rgba(251,191,36,0.45);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:800;cursor:pointer\">🔊 Эхлэл</button>';"
     + "var tickerHtml='<div class=\"ticker\"><div class=\"ticker-inner\"><span>'+esc(GREETING_TEXT)+'</span><span>'+esc(GREETING_TEXT)+'</span></div></div>';"
     + "var heroHtml=!q&&!selectedGenre&&hero?'<div class=\"hero\"><div class=\"hero-poster\">'+heroMedia+'<span class=\"m-dur\" style=\"align-self:flex-start\">Шинэ оны мэнд</span></div>'+tickerHtml+'<div class=\"hero-title\" style=\"margin-top:12px\">Оюутан • Шинэ оны мэндчилгээ</div><div class=\"hero-sub\">Бүртгүүлээд эрх авч, оюутан хүнийг дэмжээрэй</div><div class=\"hero-actions\"><button class=\"btn-gold\" onclick=\"go(\\'/plans\\')\">★ Эрх авах</button><button class=\"btn-dark\" onclick=\"go(\\'/me\\')\">Бүртгүүлэх</button></div></div>':'';"
     + "var bannerHtml=!q&&!selectedGenre?'<div class=\"banner\"><div><span class=\"pill\">Хямдарсан</span><div style=\"font-weight:800;font-size:16px\">1 сар 9,900₮ • 1 жил 65,000₮</div><div style=\"font-size:12px;color:#d4d4d8;margin-top:2px\">Дан кино 4,400₮ • QPay эсвэл дансаар шилжүүлнэ</div></div><button class=\"btn-gold\" onclick=\"go(\\'/plans\\')\">Багц авах</button></div>':'';"
-    + "var genreHtml=!q?'<div class=\"sec-head\"><div class=\"sec-title\">Төрлөөр үзэх</div>'+(selectedGenre?'<div class=\"sec-link\" onclick=\"selectedGenre=\\'\\';render()\">Бүгдийг харах</div>':'')+'</div><div class=\"g-grid\">'+genres.map(function(g){var active=selectedGenre===g.name?'style=\"border-color:#f59e0b\"':'';return '<div class=\"g-card\" '+active+' onclick=\"selectedGenre=selectedGenre===\\''+g.name+'\\'?\\'\\':\\''+g.name+'\\';render()\"><div class=\"g-name\">'+esc(g.name)+'</div><div class=\"g-cnt\">'+esc(g.count)+'</div></div>';}).join('')+'</div>':'';"
+    + "var genreHtml=!q?'<div class=\"sec-head\"><div class=\"sec-title\">Төрлөөр үзэх</div>'+(selectedGenre?'<div class=\"sec-link\" onclick=\"selectedGenre=\\'\\';render()\">Бүгдийг харах</div>':'')+'</div><div class=\"g-grid\">'+genres.map(function(g){var active=selectedGenre===g.name?'style=\"border-color:#f59e0b\"':'';var bgImg=g.img?'<img src=\"'+esc(g.img)+'\" alt=\"'+esc(g.name)+'\" loading=\"lazy\" onerror=\"this.style.display=\\'none\\'\">':'';return '<div class=\"g-card\" '+active+' onclick=\"selectedGenre=selectedGenre===\\''+g.name+'\\'?\\'\\':\\''+g.name+'\\';render()\">'+bgImg+'<div class=\"g-name\">'+esc(g.name)+'</div><div class=\"g-cnt\">'+esc(g.count)+'</div></div>';}).join('')+'</div>':'';"
     + "var listHtml='<div class=\"sec-head\"><div class=\"sec-title\">'+(selectedGenre?esc(selectedGenre):(q?'Хайлтын үр дүн':'Хамгийн их үзэлттэй'))+'</div><div class=\"sec-link\" onclick=\"go(\\'/catalog\\')\">Бүгд ('+filtered.length+')</div></div><div class=\"m-grid\">'+filtered.slice(0,18).map(cardHtml).join('')+'</div>';"
-    + "app.innerHTML=heroHtml+bannerHtml+genreHtml+listHtml;"
+    + "app.innerHTML=heroHtml+listHtml+bannerHtml+genreHtml;"
     + "renderModal();"
     + "setTimeout(playHero,100);"
     + "}"
@@ -529,6 +536,7 @@ function renderHtml(route) {
     + "window.loadPending=async function(){var out=document.getElementById('a_out');adminKey=(document.getElementById('a_key').value||'').trim();sessionStorage.setItem('ks_admin_key',adminKey);if(out)out.textContent='Татаж байна...';try{var res=await fetch('/api/pending',{headers:{'x-admin-key':adminKey}});var data=await res.json();if(!res.ok){if(out)out.textContent=JSON.stringify(data,null,2);return;}pendingItems=data.items||[];render();var out2=document.getElementById('a_out');if(out2)out2.textContent='Хүсэлт: '+pendingItems.length;}catch(e){if(out)out.textContent='Алдаа: '+e.message;}};"
     + "window.fillPending=function(idx){var it=pendingItems[idx];if(!it)return;document.getElementById('a_phone').value=it.phone||'';document.getElementById('a_plan').value=it.plan||'single';document.getElementById('a_movie').value=it.movieId||21;};"
     + "window.approveAdmin=async function(){var out=document.getElementById('a_out');var p=(document.getElementById('a_phone').value||'').replace(/\\D/g,'');var plan=document.getElementById('a_plan').value;var movieId=Number(document.getElementById('a_movie').value||0);var key=(document.getElementById('a_key').value||'').trim();adminKey=key;sessionStorage.setItem('ks_admin_key',adminKey);if(out)out.textContent='Илгээж байна...';try{var res=await fetch('/api/approve',{method:'POST',headers:{'content-type':'application/json','x-admin-key':key},body:JSON.stringify({phone:p,plan:plan,movieId:movieId})});var data=await res.json();if(out)out.textContent=JSON.stringify(data,null,2);if(res.ok){pendingItems=pendingItems.filter(function(x){return x.phone!==p;});if(p===phone&&data.record)rec=data.record;render();}}catch(e){if(out)out.textContent='Алдаа: '+e.message;}};"
+    + "document.addEventListener('pointerdown',function(){if(window.__heroIntroDone||heroSoundUnlocked)return;var hv=document.getElementById('heroVid');if(!hv)return;hv.muted=false;hv.defaultMuted=false;hv.volume=1;heroSoundUnlocked=true;hv.play().catch(function(){});syncSoundBtn(hv);},{once:true,passive:true});"
     + "document.addEventListener('visibilitychange',function(){if(!document.hidden)playHero();});"
     + "window.addEventListener('pageshow',playHero);"
     + "render();loadState();"
