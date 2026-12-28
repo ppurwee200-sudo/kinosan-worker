@@ -12,6 +12,9 @@ const INTRO_VIDEO_URL = POSTER_BASE + "intro.mp4";
 const WELCOME_VIDEO_URL = POSTER_BASE + "intro.mp4";
 const GREETING_TEXT = "Тавтай морил! Таны авсан эрх бүр оюутны сургалтын төлбөр, шинэ киноны санд дэмжлэг болно. Баярлалаа.";
 
+const PRIORITY_BOTTOM_TWO = ["image_b8c2eab8.jpg", "image_dcbcc28c.jpg"];
+const NEW_MOVIE_FILES = [];
+
 const POSTERS = [
   "image_1450d072.jpg","image_1be9ece1.jpg","image_1e284183.jpg","image_26ec55a2.jpg",
   "image_2adf17d9.jpg","image_2b594b8c.jpg","image_3d8989ac.jpg","image_4b58351e.jpg",
@@ -74,7 +77,63 @@ const NEW_MOVIES = POSTERS.map((file, i) => ({
   video: ""
 }));
 
-const MOVIES = [...NEW_MOVIES, ...LEGACY_MOVIES];
+function fileNameFromPoster(url) {
+  const clean = String(url || "").split("?")[0];
+  return decodeURIComponent(clean.split("/").pop() || "");
+}
+
+function makeCustomMovie(file, idx) {
+  const cleanFile = String(file || "").trim();
+  return {
+    id: 9000 + idx,
+    title: "Онцгой кино #" + (idx + 1),
+    year: "2026",
+    duration: "1ц 35м",
+    genre: GENRES[idx % GENRES.length].name,
+    audio: "Монгол дуу",
+    views: "9.9K",
+    price: "4,400₮",
+    poster: POSTER_BASE + encodeURIComponent(cleanFile),
+    video: ""
+  };
+}
+
+function orderMoviesWithPriority(extraNewFiles = []) {
+  const baseList = [...NEW_MOVIES, ...LEGACY_MOVIES];
+  const byFile = new Map();
+  for (const m of baseList) {
+    const fn = fileNameFromPoster(m.poster);
+    if (fn && !byFile.has(fn)) byFile.set(fn, m);
+  }
+
+  const ordered = [];
+  const usedIds = new Set();
+  const pushMovie = (m) => {
+    if (!m || usedIds.has(m.id)) return;
+    usedIds.add(m.id);
+    ordered.push(m);
+  };
+
+  // 1. Доод талын 2 зураг хамгийн эхэнд
+  PRIORITY_BOTTOM_TWO.forEach((fn, idx) => {
+    pushMovie(byFile.get(fn) || makeCustomMovie(fn, idx));
+  });
+
+  // 2. Шинэ кинонууд (код + KV)
+  const allNew = [...NEW_MOVIE_FILES, ...(Array.isArray(extraNewFiles) ? extraNewFiles : [])];
+  allNew.forEach((fn, idx) => {
+    const clean = String(fn || "").trim();
+    if (!clean) return;
+    pushMovie(byFile.get(clean) || makeCustomMovie(clean, 100 + idx));
+  });
+
+  // 3. Үлдсэн хуучин кинонууд
+  for (const m of baseList) pushMovie(m);
+
+  return ordered;
+}
+
+const MOVIES = orderMoviesWithPriority();
 
 const cleanPhone = (p) => String(p || "").replace(/\D/g, "");
 const userKey = (p) => "user:" + cleanPhone(p);
@@ -150,7 +209,25 @@ export default {
     const db = env.KINOSAN_DB;
 
     if (url.pathname === "/api/movies") {
-      return jsonRes({ ok: true, movies: MOVIES, plans: PLANS });
+      const storedNew = db ? ((await db.get("movies:new_files", "json")) || []) : [];
+      const movies = orderMoviesWithPriority(storedNew);
+      return jsonRes({ ok: true, movies, plans: PLANS });
+    }
+
+    if (url.pathname === "/api/movies/add" && request.method === "POST") {
+      const adminKey = request.headers.get("x-admin-key") || "";
+      const body = await request.json().catch(() => ({}));
+      const keyCheck = adminKey || body.adminKey || "";
+      if (!env.ADMIN_KEY || keyCheck !== env.ADMIN_KEY) {
+        return jsonRes({ ok: false, error: "unauthorized" }, 401);
+      }
+      if (!db) return jsonRes({ ok: false, error: "KINOSAN_DB холболт олдсонгүй." }, 500);
+
+      const incoming = Array.isArray(body.files) ? body.files : [];
+      const current = (await db.get("movies:new_files", "json")) || [];
+      const merged = Array.from(new Set([...incoming, ...current].map((x) => String(x || "").trim()).filter(Boolean)));
+      await db.put("movies:new_files", JSON.stringify(merged));
+      return jsonRes({ ok: true, movies: orderMoviesWithPriority(merged) });
     }
 
     if (url.pathname === "/api/auth" && request.method === "POST") {
@@ -377,7 +454,9 @@ export default {
     }
 
     if (url.pathname === "/" || url.pathname === "/me" || url.pathname === "/plans" || url.pathname === "/catalog" || url.pathname === "/admin") {
-      return new Response(renderHtml(url.pathname), {
+      const storedNew = db ? ((await db.get("movies:new_files", "json")) || []) : [];
+      const orderedMovies = orderMoviesWithPriority(storedNew);
+      return new Response(renderHtml(url.pathname, orderedMovies), {
         headers: { "content-type": "text/html; charset=utf-8" }
       });
     }
@@ -386,9 +465,9 @@ export default {
   }
 };
 
-function renderHtml(route) {
+function renderHtml(route, orderedMovies = MOVIES) {
   const safeRoute = JSON.stringify(route);
-  const safeMovies = JSON.stringify(MOVIES);
+  const safeMovies = JSON.stringify(orderedMovies);
   const safeGenres = JSON.stringify(GENRES);
   const safePlans = JSON.stringify(PLANS);
 
